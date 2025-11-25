@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>지뢰찾기 게임</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        .cell {
+            width: 32px;
+            height: 32px;
+            border: 2px outset #ccc;
+            background: #c0c0c0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 14px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .cell.revealed {
+            border: 1px solid #999;
+            background: #e0e0e0;
+        }
+        .cell.mine { background: #ff0000; }
+        .cell.flagged::after { content: "🚩"; }
+        .cell[data-num="1"] { color: blue; }
+        .cell[data-num="2"] { color: green; }
+        .cell[data-num="3"] { color: red; }
+        .cell[data-num="4"] { color: darkblue; }
+        .cell[data-num="5"] { color: darkred; }
+        .cell[data-num="6"] { color: cyan; }
+        .cell[data-num="7"] { color: black; }
+        .cell[data-num="8"] { color: gray; }
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.5);
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+        }
+        .modal.active { display: flex; }
+    </style>
+</head>
+<body class="bg-gray-900 min-h-screen text-white">
+    <!-- 로그인 화면 -->
+    <div id="loginScreen" class="flex items-center justify-center min-h-screen">
+        <div class="bg-gray-800 p-8 rounded-xl shadow-2xl w-96">
+            <h1 class="text-3xl font-bold text-center mb-6 text-yellow-400">💣 지뢰찾기</h1>
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium mb-2">이름</label>
+                    <input type="text" id="playerName" placeholder="이름을 입력하세요" 
+                        class="w-full px-4 py-2 rounded-lg bg-gray-700 border border-gray-600 focus:border-yellow-400 focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-2">학번</label>
+                    <input type="text" id="studentId" placeholder="학번을 입력하세요" 
+                        class="w-full px-4 py-2 rounded-lg bg-gray-700 border border-gray-600 focus:border-yellow-400 focus:outline-none">
+                </div>
+                <button onclick="login()" 
+                    class="w-full py-3 bg-yellow-500 hover:bg-yellow-600 text-black font-bold rounded-lg transition">
+                    게임 시작
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 게임 화면 -->
+    <div id="gameScreen" class="hidden min-h-screen p-4">
+        <div class="max-w-4xl mx-auto">
+            <!-- 헤더 -->
+            <div class="flex justify-between items-center mb-4 bg-gray-800 p-4 rounded-lg">
+                <div class="flex items-center gap-4">
+                    <span class="text-yellow-400 font-bold" id="playerInfo"></span>
+                    <button onclick="logout()" class="text-sm bg-red-600 hover:bg-red-700 px-3 py-1 rounded">로그아웃</button>
+                </div>
+                <button onclick="showLeaderboard()" class="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-lg font-bold">
+                    🏆 순위표
+                </button>
+            </div>
+
+            <!-- 게임 컨트롤 -->
+            <div class="bg-gray-800 p-4 rounded-lg mb-4">
+                <div class="flex flex-wrap gap-4 items-center justify-between">
+                    <div class="flex gap-2">
+                        <button onclick="setDifficulty('easy')" class="px-4 py-2 bg-green-600 hover:bg-green-700 rounded font-bold">쉬움</button>
+                        <button onclick="setDifficulty('medium')" class="px-4 py-2 bg-yellow-600 hover:bg-yellow-700 rounded font-bold">보통</button>
+                        <button onclick="setDifficulty('hard')" class="px-4 py-2 bg-red-600 hover:bg-red-700 rounded font-bold">어려움</button>
+                    </div>
+                    <div class="flex items-center gap-6">
+                        <div class="text-xl">💣 <span id="mineCount">10</span></div>
+                        <div class="text-xl">🚩 <span id="flagCount">0</span></div>
+                        <div class="text-xl">⏱️ <span id="timer">0</span>초</div>
+                    </div>
+                    <button onclick="initGame()" class="px-4 py-2 bg-purple-600 hover:bg-purple-700 rounded font-bold">🔄 새 게임</button>
+                </div>
+            </div>
+
+            <!-- 게임 보드 -->
+            <div class="flex justify-center">
+                <div id="board" class="inline-grid gap-0 bg-gray-700 p-2 rounded"></div>
+            </div>
+
+            <!-- 조작법 -->
+            <div class="mt-4 text-center text-gray-400 text-sm">
+                <p>좌클릭: 칸 열기 | 우클릭: 깃발 꽂기/제거</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 순위표 모달 -->
+    <div id="leaderboardModal" class="modal">
+        <div class="bg-gray-800 p-6 rounded-xl w-96 max-h-[80vh] overflow-auto">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-2xl font-bold text-yellow-400">🏆 순위표</h2>
+                <button onclick="hideLeaderboard()" class="text-gray-400 hover:text-white text-2xl">&times;</button>
+            </div>
+            <div class="flex gap-2 mb-4">
+                <button onclick="loadLeaderboard('easy')" class="flex-1 py-2 bg-green-600 hover:bg-green-700 rounded text-sm font-bold">쉬움</button>
+                <button onclick="loadLeaderboard('medium')" class="flex-1 py-2 bg-yellow-600 hover:bg-yellow-700 rounded text-sm font-bold">보통</button>
+                <button onclick="loadLeaderboard('hard')" class="flex-1 py-2 bg-red-600 hover:bg-red-700 rounded text-sm font-bold">어려움</button>
+            </div>
+            <div id="leaderboardContent" class="space-y-2"></div>
+        </div>
+    </div>
+
+    <!-- 게임 결과 모달 -->
+    <div id="resultModal" class="modal">
+        <div class="bg-gray-800 p-6 rounded-xl text-center">
+            <div id="resultIcon" class="text-6xl mb-4"></div>
+            <h2 id="resultTitle" class="text-2xl font-bold mb-2"></h2>
+            <p id="resultMessage" class="text-gray-400 mb-4"></p>
+            <button onclick="hideResult(); initGame();" class="px-6 py-3 bg-yellow-500 hover:bg-yellow-600 text-black font-bold rounded-lg">
+                다시 하기
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // Firebase 설정 - 공개 테스트용 Firebase 프로젝트
+        const firebaseConfig = {
+             apiKey: "AIzaSyAu93QUWbJ_JFUMMPz36vWbQ4kk4wtIrLo",
+  authDomain: "find-28813.firebaseapp.com",
+  projectId: "find-28813",
+  storageBucket: "find-28813.firebasestorage.app",
+  messagingSenderId: "809888119364",
+  appId: "1:809888119364:web:9f944c00b64beb71dd1a11",
+  measurementId: "G-H3EKK3KGFV"
+};
+
+        // Firebase 초기화
+        let database;
+        try {
+            firebase.initializeApp(firebaseConfig);
+            database = firebase.database();
+        } catch (e) {
+            console.log("Firebase 초기화 실패, 로컬 모드로 실행");
+        }
+
+        // 게임 상태
+        let currentPlayer = null;
+        let board = [];
+        let revealed = [];
+        let flagged = [];
+        let gameOver = false;
+        let gameStarted = false;
+        let timerInterval = null;
+        let seconds = 0;
+        let difficulty = 'easy';
+        
+        const difficulties = {
+            easy: { rows: 9, cols: 9, mines: 10 },
+            medium: { rows: 16, cols: 16, mines: 40 },
+            hard: { rows: 16, cols: 30, mines: 99 }
+        };
+
+        // 로그인
+        function login() {
+            const name = document.getElementById('playerName').value.trim();
+            const studentId = document.getElementById('studentId').value.trim();
+            
+            if (!name || !studentId) {
+                alert('이름과 학번을 모두 입력해주세요!');
+                return;
+            }
+            
+            currentPlayer = { name, studentId };
+            localStorage.setItem('minesweeperPlayer', JSON.stringify(currentPlayer));
+            
+            document.getElementById('loginScreen').classList.add('hidden');
+            document.getElementById('gameScreen').classList.remove('hidden');
+            document.getElementById('playerInfo').textContent = `${name} (${studentId})`;
+            
+            initGame();
+        }
+
+        // 로그아웃
+        function logout() {
+            currentPlayer = null;
+            localStorage.removeItem('minesweeperPlayer');
+            document.getElementById('loginScreen').classList.remove('hidden');
+            document.getElementById('gameScreen').classList.add('hidden');
+            stopTimer();
+        }
+
+        // 자동 로그인 확인
+        function checkAutoLogin() {
+            const saved = localStorage.getItem('minesweeperPlayer');
+            if (saved) {
+                currentPlayer = JSON.parse(saved);
+                document.getElementById('loginScreen').classList.add('hidden');
+                document.getElementById('gameScreen').classList.remove('hidden');
+                document.getElementById('playerInfo').textContent = `${currentPlayer.name} (${currentPlayer.studentId})`;
+                initGame();
+            }
+        }
+
+        // 난이도 설정
+        function setDifficulty(diff) {
+            difficulty = diff;
+            initGame();
+        }
+
+        // 게임 초기화
+        function initGame() {
+            const config = difficulties[difficulty];
+            board = [];
+            revealed = [];
+            flagged = [];
+            gameOver = false;
+            gameStarted = false;
+            stopTimer();
+            seconds = 0;
+            document.getElementById('timer').textContent = '0';
+            document.getElementById('mineCount').textContent = config.mines;
+            document.getElementById('flagCount').textContent = '0';
+
+            // 보드 생성
+            for (let i = 0; i < config.rows; i++) {
+                board[i] = [];
+                revealed[i] = [];
+                flagged[i] = [];
+                for (let j = 0; j < config.cols; j++) {
+                    board[i][j] = 0;
+                    revealed[i][j] = false;
+                    flagged[i][j] = false;
+                }
+            }
+
+            // 지뢰 배치
+            let minesPlaced = 0;
+            while (minesPlaced < config.mines) {
+                const r = Math.floor(Math.random() * config.rows);
+                const c = Math.floor(Math.random() * config.cols);
+                if (board[r][c] !== -1) {
+                    board[r][c] = -1;
+                    minesPlaced++;
+                }
+            }
+
+            // 숫자 계산
+            for (let i = 0; i < config.rows; i++) {
+                for (let j = 0; j < config.cols; j++) {
+                    if (board[i][j] === -1) continue;
+                    let count = 0;
+                    for (let di = -1; di <= 1; di++) {
+                        for (let dj = -1; dj <= 1; dj++) {
+                            const ni = i + di, nj = j + dj;
+                            if (ni >= 0 && ni < config.rows && nj >= 0 && nj < config.cols && board[ni][nj] === -1) {
+                                count++;
+                            }
+                        }
+                    }
+                    board[i][j] = count;
+                }
+            }
+
+            renderBoard();
+        }
+
+        // 보드 렌더링
+        function renderBoard() {
+            const config = difficulties[difficulty];
+            const boardEl = document.getElementById('board');
+            boardEl.style.gridTemplateColumns = `repeat(${config.cols}, 32px)`;
+            boardEl.innerHTML = '';
+
+            for (let i = 0; i < config.rows; i++) {
+                for (let j = 0; j < config.cols; j++) {
+                    const cell = document.createElement('div');
+                    cell.className = 'cell';
+                    cell.dataset.row = i;
+                    cell.dataset.col = j;
+                    
+                    if (revealed[i][j]) {
+                        cell.classList.add('revealed');
+                        if (board[i][j] === -1) {
+                            cell.textContent = '💣';
+                            cell.classList.add('mine');
+                        } else if (board[i][j] > 0) {
+                            cell.textContent = board[i][j];
+                            cell.dataset.num = board[i][j];
+                        }
+                    } else if (flagged[i][j]) {
+                        cell.classList.add('flagged');
+                    }
+
+                    cell.addEventListener('click', () => handleClick(i, j));
+                    cell.addEventListener('contextmenu', (e) => {
+                        e.preventDefault();
+                        handleRightClick(i, j);
+                    });
+                    
+                    boardEl.appendChild(cell);
+                }
+            }
+        }
+
+        // 좌클릭 처리
+        function handleClick(row, col) {
+            if (gameOver || flagged[row][col] || revealed[row][col]) return;
+            
+            if (!gameStarted) {
+                gameStarted = true;
+                startTimer();
+            }
+
+            reveal(row, col);
+            renderBoard();
+            checkWin();
+        }
+
+        // 우클릭 처리 (깃발)
+        function handleRightClick(row, col) {
+            if (gameOver || revealed[row][col]) return;
+            
+            flagged[row][col] = !flagged[row][col];
+            
+            let flagCount = 0;
+            const config = difficulties[difficulty];
+            for (let i = 0; i < config.rows; i++) {
+                for (let j = 0; j < config.cols; j++) {
+                    if (flagged[i][j]) flagCount++;
+                }
+            }
+            document.getElementById('flagCount').textContent = flagCount;
+            
+            renderBoard();
+        }
+
+        // 칸 열기
+        function reveal(row, col) {
+            const config = difficulties[difficulty];
+            if (row < 0 || row >= config.rows || col < 0 || col >= config.cols) return;
+            if (revealed[row][col] || flagged[row][col]) return;
+            
+            revealed[row][col] = true;
+            
+            if (board[row][col] === -1) {
+                // 지뢰 밟음 - 게임 오버
+                gameOver = true;
+                stopTimer();
+                revealAllMines();
+                renderBoard();
+                setTimeout(() => showResult(false), 300);
+                return;
+            }
+            
+            if (board[row][col] === 0) {
+                // 빈 칸 - 주변 모두 열기
+                for (let di = -1; di <= 1; di++) {
+                    for (let dj = -1; dj <= 1; dj++) {
+                        reveal(row + di, col + dj);
+                    }
+                }
+            }
+        }
+
+        // 모든 지뢰 표시
+        function revealAllMines() {
+            const config = difficulties[difficulty];
+            for (let i = 0; i < config.rows; i++) {
+                for (let j = 0; j < config.cols; j++) {
+                    if (board[i][j] === -1) revealed[i][j] = true;
+                }
+            }
+        }
+
+        // 승리 확인
+        function checkWin() {
+            if (gameOver) return;
+            
+            const config = difficulties[difficulty];
+            let unrevealedSafe = 0;
+            
+            for (let i = 0; i < config.rows; i++) {
+                for (let j = 0; j < config.cols; j++) {
+                    if (!revealed[i][j] && board[i][j] !== -1) {
+                        unrevealedSafe++;
+                    }
+                }
+            }
+            
+            if (unrevealedSafe === 0) {
+                gameOver = true;
+                stopTimer();
+                showResult(true);
+                saveScore();
+            }
+        }
+
+        // 타이머
+        function startTimer() {
+            timerInterval = setInterval(() => {
+                seconds++;
+                document.getElementById('timer').textContent = seconds;
+            }, 1000);
+        }
+
+        function stopTimer() {
+            if (timerInterval) {
+                clearInterval(timerInterval);
+                timerInterval = null;
+            }
+        }
+
+        // 결과 표시
+        function showResult(won) {
+            document.getElementById('resultModal').classList.add('active');
+            document.getElementById('resultIcon').textContent = won ? '🎉' : '💥';
+            document.getElementById('resultTitle').textContent = won ? '승리!' : '게임 오버';
+            document.getElementById('resultMessage').textContent = won 
+                ? `${seconds}초 만에 클리어했습니다!` 
+                : '지뢰를 밟았습니다...';
+        }
+
+        function hideResult() {
+            document.getElementById('resultModal').classList.remove('active');
+        }
+
+        // 점수 저장
+        function saveScore() {
+            if (!currentPlayer || !database) {
+                // 로컬 저장
+                saveScoreLocal();
+                return;
+            }
+            
+            const scoreData = {
+                name: currentPlayer.name,
+                studentId: currentPlayer.studentId,
+                time: seconds,
+                date: new Date().toISOString()
+            };
+            
+            database.ref(`leaderboard/${difficulty}`).push(scoreData)
+                .then(() => console.log('점수 저장 성공'))
+                .catch((err) => {
+                    console.log('Firebase 저장 실패, 로컬 저장:', err);
+                    saveScoreLocal();
+                });
+        }
+
+        // 로컬 점수 저장
+        function saveScoreLocal() {
+            const key = `minesweeper_scores_${difficulty}`;
+            let scores = JSON.parse(localStorage.getItem(key) || '[]');
+            scores.push({
+                name: currentPlayer.name,
+                studentId: currentPlayer.studentId,
+                time: seconds,
+                date: new Date().toISOString()
+            });
+            scores.sort((a, b) => a.time - b.time);
+            scores = scores.slice(0, 20);
+            localStorage.setItem(key, JSON.stringify(scores));
+        }
+
+        // 순위표 표시
+        function showLeaderboard() {
+            document.getElementById('leaderboardModal').classList.add('active');
+            loadLeaderboard(difficulty);
+        }
+
+        function hideLeaderboard() {
+            document.getElementById('leaderboardModal').classList.remove('active');
+        }
+
+        // 순위표 로드
+        function loadLeaderboard(diff) {
+            const content = document.getElementById('leaderboardContent');
+            content.innerHTML = '<p class="text-center text-gray-400">로딩 중...</p>';
+            
+            if (!database) {
+                loadLeaderboardLocal(diff);
+                return;
+            }
+            
+            database.ref(`leaderboard/${diff}`)
+                .orderByChild('time')
+                .limitToFirst(20)
+                .once('value')
+                .then(snapshot => {
+                    const scores = [];
+                    snapshot.forEach(child => {
+                        scores.push(child.val());
+                    });
+                    displayLeaderboard(scores);
+                })
+                .catch(err => {
+                    console.log('Firebase 로드 실패:', err);
+                    loadLeaderboardLocal(diff);
+                });
+        }
+
+        // 로컬 순위표 로드
+        function loadLeaderboardLocal(diff) {
+            const key = `minesweeper_scores_${diff}`;
+            const scores = JSON.parse(localStorage.getItem(key) || '[]');
+            displayLeaderboard(scores);
+        }
+
+        // 순위표 표시
+        function displayLeaderboard(scores) {
+            const content = document.getElementById('leaderboardContent');
+            
+            if (scores.length === 0) {
+                content.innerHTML = '<p class="text-center text-gray-400">아직 기록이 없습니다.</p>';
+                return;
+            }
+            
+            scores.sort((a, b) => a.time - b.time);
+            
+            let html = '';
+            scores.forEach((score, index) => {
+                const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `${index + 1}.`;
+                html += `
+                    <div class="flex justify-between items-center p-2 ${index < 3 ? 'bg-gray-700' : 'bg-gray-750'} rounded">
+                        <div class="flex items-center gap-2">
+                            <span class="w-8 text-center">${medal}</span>
+                            <div>
+                                <div class="font-bold">${score.name}</div>
+                                <div class="text-xs text-gray-400">${score.studentId}</div>
+                            </div>
+                        </div>
+                        <div class="text-yellow-400 font-bold">${score.time}초</div>
+                    </div>
+                `;
+            });
+            
+            content.innerHTML = html;
+        }
+
+        // 페이지 로드 시 자동 로그인 확인
+        window.onload = checkAutoLogin;
+    </script>
+</body>
+</html>
